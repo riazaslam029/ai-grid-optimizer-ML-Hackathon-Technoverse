@@ -1,0 +1,6 @@
+Policy,Mean_Total_Cost,Unserved_Cost,Overload_Cost,Critical_Pen,Daily_Pen,Consec_Pen,Overload_Hrs,Shed_Hrs,Runtime_s
+No-Shed Baseline,1256.54,0.0,1256.54,0.0,0.0,0.0,15.733,0.0,0.01
+Greedy Lowest-Weight (m=0.00),376.36,160.93,131.93,0.0,49.0,34.5,1.717,28.6,0.03
+State-Tracked Greedy (m=0.04),343.56,197.06,29.51,0.0,83.25,33.75,0.417,33.93,0.04
+OR-Tools CP-SAT (m=0.00),407.65,143.57,182.84,0.0,48.75,32.5,2.45,27.75,28.91
+"OR-Tools CP-SAT (m=0.04, Final)",330.49,179.9,38.09,0.0,82.5,30.0,0.567,32.82,29.82

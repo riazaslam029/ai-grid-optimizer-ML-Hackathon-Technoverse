@@ -1,0 +1,10 @@
+Model,RMSE,MAE,R2,Train_Time_s,Inference_Time_s
+LightGBM Regressor,0.354,0.2129,0.9534,97.08,5.4
+HistGradientBoosting Regressor,0.3604,0.2184,0.9517,41.47,1.51
+ExtraTrees Regressor,0.3718,0.2254,0.9486,217.11,0.75
+RandomForest Regressor,0.3924,0.2326,0.9428,207.29,0.6
+Ridge Regression,0.5975,0.3932,0.8673,9.17,0.46
+Linear Regression,0.6831,0.481,0.8266,17.34,0.47
+Prev-Week Same-Hour (D-7),0.7009,0.3865,0.8174,0.0,0.01
+7-Day Same-Hour Mean,0.7039,0.408,0.8159,0.0,0.01
+Prev-Day Same-Hour (D-1),0.9339,0.5121,0.6759,0.0,0.01
