@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>FEEDER-24 Control Room Inference Report</title>
+<style>
+  body { font-family: system-ui, -apple-system, sans-serif; background:#0f172a; color:#e2e8f0; margin:2rem; }
+  h1, h2 { color:#38bdf8; }
+  .grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap:1rem; margin:1.2rem 0; }
+  .card { background:#1e293b; padding:1rem; border-radius:10px; border:1px solid #334155; }
+  .val { font-size:1.6rem; font-weight:700; color:#f8fafc; }
+  .lbl { font-size:0.85rem; color:#94a3b8; }
+  ul { background:#1e293b; padding:1rem 2rem; border-radius:10px; border:1px solid #334155; }
+</style>
+</head>
+<body>
+<h1>FEEDER-24 Inference Report</h1>
+<p>Windows processed: <b>15</b> | Inference time: <b>28.655 s</b></p>
+<div class="grid">
+  <div class="card"><div class="lbl">Task A Flagged Trips (thr=0.135)</div><div class="val">327 / 2400</div></div>
+  <div class="card"><div class="lbl">Mean Predicted Trip Prob</div><div class="val">0.0708</div></div>
+  <div class="card"><div class="lbl">Task C Total Shed Feeder-Hours</div><div class="val">2303 / 14400</div></div>
+  <div class="card"><div class="lbl">Expected Cost vs No-Shed</div><div class="val">18,623 vs 86,686 (-78.52%)</div></div>
+</div>
+<h2>Data Quality Diagnostics</h2>
+<ul><li>Removed 495 duplicate meter readings</li><li>Detected 992 missing hourly meter slots (flagged in censoring mask)</li></ul>
+<h2>Model Configuration</h2>
+<ul>
+  <li>Task B: Global LightGBM (point + P90 quantile), OOF weather-robust training</li>
+  <li>Task A: Regularized LightGBM + Platt logit calibration, OOF AUC = 0.7840, OOF F1 = 0.2970</li>
+  <li>Task C: OR-Tools CP-SAT MILP with exact Rule 3 pickup surge, safety_margin = 0.040, p90_blend = 0.00</li>
+</ul>
+</body>
+</html>
