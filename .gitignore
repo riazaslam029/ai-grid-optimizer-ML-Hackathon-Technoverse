@@ -10,3 +10,7 @@ __pycache__/
 outputs/uploaded_runs/
 .DS_Store
 Thumbs.db
+
+# Node / Vite frontend builds
+node_modules/
+frontend/dist/
