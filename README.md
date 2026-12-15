@@ -1,14 +1,89 @@
 <div align="center">
 
+# ⚡ FEEDER-24 — Unplanned Feeder Trip Risk Prediction, SHAP & Reliability (AIC354 + Technoverse)
+
+**AIC354 — Machine Learning Fundamentals · Lab Final Project (`FA24-BSE-180`) · COMSATS University Islamabad, Lahore Campus**
+
+[![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
+[![LightGBM](https://img.shields.io/badge/Model-LightGBM-02569B?style=for-the-badge&logo=leaflet&logoColor=white)](https://lightgbm.readthedocs.io/)
+[![SHAP](https://img.shields.io/badge/Explainability-SHAP%20Verified-8B5CF6?style=for-the-badge)](notebooks/FEEDER24_AIC354_project.ipynb)
+[![FastAPI](https://img.shields.io/badge/API-FastAPI-009688?style=for-the-badge&logo=fastapi&logoColor=white)](backend/api.py)
+[![Streamlit](https://img.shields.io/badge/App-Streamlit-FF4B4B?style=for-the-badge&logo=streamlit&logoColor=white)](app/app.py)
+[![Tests](https://img.shields.io/badge/AIC354%20Tests-7%2F7%20Passing-10B981?style=for-the-badge&logo=pytest&logoColor=white)](tests/test_project.py)
+
+*Supervised unplanned trip classification (`76,572` labeled 6-hour blocks across 40 feeders, `5.30%` positive rate) with strict chronological evaluation, leak-free midnight snapshots, 3-fold Train-CV Platt calibration, classifier-specific SHAP checks, and OOD + calibrated disagreement reliability flagging.*
+
+</div>
+
+---
+
+## 🎓 AIC354 Lab Final Project Summary
+
+- **Student:** Riaz Aslam (`FA24-BSE-180`)
+- **Course / Instructor:** AIC354 — Machine Learning Fundamentals · Sir Fraz Aslam
+- **Problem Formulation:** Supervised **binary classification** of unplanned feeder trips (`trip = 1` if at least one unplanned trip starts in a 6-hour block). All `76,572` training rows carry explicit labels (`NOT` semi-supervised).
+- **Chronological Partition (`drop_first_7_days=True`):**
+  - **Train:** `2025-03-08` → `2026-02-28` (`n = 55,960`, `4.99%` positive)
+  - **Validation:** `2026-03-01` → `2026-04-30` (`n = 9,760`, `3.95%` positive — hyperparameter tuning, Platt calibration audit, single threshold lock `τ = 0.705`)
+  - **Test (Untouched):** `2026-05-01` → `2026-06-30` (`n = 9,760`, `8.45%` positive — summer shift to `9.75%` in June 2026)
+
+### Reused vs. New Disclosure
+| Component | Status | Notes |
+|---|---|---|
+| Dataset, cleaning concepts (`UTC→PKT`, `kW→MW`, outage mask), Task B demand & Task C CP-SAT optimizer | **Reused** *(Technoverse 5.0 Hackathon)* | Kept clearly labeled as non-graded secondary pages (`Page 5` in Streamlit / `Tab 5` in React). |
+| Chronological 3-way split, 38 leak-free features (`complaints_snap`), `src/project_utils.py`, 6 sklearn Pipelines, Train-CV Platt calibration, SHAP verification (C1), Reliability Checker (C2), `FEEDER24_AIC354_project.ipynb`, `app/app.py`, `backend/api.py` + React UI | **New** *(AIC354 Semester Project)* | Every metric freshly computed offline on the strict chronological split with `RANDOM_STATE=42`. |
+
+### Held-Out Test Set Benchmark (6 Distinct Classifiers · Fixed Val Threshold `τ = 0.705`)
+Random PR-AUC baseline = `0.0845` (`8.45%` positive rate):
+
+| Algorithm | PR-AUC ↑ | ROC-AUC ↑ | F1 (@0.705) | Precision | Recall | Brier Raw | Brier Cal ↓ | Fit (s) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **LightGBM *(Selected)*** | **0.3659** | 0.7931 | 0.3566 | 0.2575 | 0.5794 | 0.2265 | **0.0665** | 2.64 |
+| Gradient Boosting | 0.3581 | **0.7939** | **0.3636** | **0.2878** | 0.4933 | 0.2605 | 0.0670 | 54.48 |
+| Random Forest | 0.3299 | 0.7844 | 0.3263 | 0.2197 | 0.6339 | 0.2422 | 0.0669 | 3.83 |
+| Logistic Regression | 0.2847 | 0.7653 | 0.3296 | 0.2757 | 0.4097 | 0.2600 | 0.0695 | 3.07 |
+| Decision Tree | 0.2566 | 0.7456 | 0.3192 | 0.2219 | 0.5685 | 0.2597 | 0.0698 | 1.64 |
+| Gaussian Naive Bayes | 0.2123 | 0.7252 | 0.2509 | 0.1536 | **0.6848** | 0.3523 | 0.0744 | 1.01 |
+
+### Part C Quantitative Evidence Summary
+- **Part C1 (Classifier-Specific SHAP):**
+  - **Additivity Check (`< 1e-5`):** LightGBM `TreeExplainer` (`log-odds`) max error `7.55e-15`; Logistic Regression `LinearExplainer` (`log-odds`) `1.33e-15`; Random Forest `TreeExplainer` (`probability`) `9.99e-16`.
+  - **Rank & Deletion Checks:** Spearman `ρ = 0.4311` (`p = 0.0069`) vs. Validation PR-AUC permutation importance; dropping top-5 SHAP features degrades Val PR-AUC from `0.1729` to `0.1569` (vs. `0.1641` for 5 random features).
+- **Part C2 (Prediction-Reliability Checker):**
+  - **Calibration Comparability Audit:** 3-fold Train-CV Platt scaling reduces Validation Brier across all 6 balanced classifiers (`0.1413–0.2365` → `0.0358–0.0367`, ECE `≤ 0.0095`) before computing 6-model disagreement `std`.
+  - **OOD Direction Verified (`higher = inlier`):** Train mean `0.0791` > Validation 5th percentile `0.0177` > Validation 1st percentile `-0.0283`.
+  - **Test Cohort Separation:** `Reliable` (`59.11%`, `N=5,769`, `pos=199`, `3.45%` fault rate, Cal Brier `0.0328`) vs. `Caution` (`17.57%`, `N=1,715`, `pos=160`, `9.33%`, Cal Brier `0.0807`) vs. `Unreliable` (`23.32%`, `N=2,276`, `pos=466`, `20.47%` — ~6× fault incidence under summer shift, Cal Brier `0.1413`); random-flag control Brier `0.0663` vs. `0.0668`.
+
+### AIC354 Quickstart & Testing
+```bash
+# 1. Install pinned dependencies (Python 3.10+)
+pip install -r requirements.txt
+
+# 2. Train all 6 calibrated pipelines, run SHAP & Reliability audits (offline)
+python train_aic354.py
+
+# 3. Launch AIC354 Streamlit Control Room (or run React + FastAPI)
+streamlit run app/app.py
+# Or two-terminal FastAPI + React UI:
+uvicorn backend.api:app --host 127.0.0.1 --port 8000
+cd frontend && npm install && npm run dev
+
+# 4. Run automated AIC354 pytest suite (including Streamlit AppTest)
+pytest tests/test_project.py -v
+```
+
+### AI Use Acknowledgment
+AI coding assistance (Antigravity / LLM pair-engineering) was used to accelerate boilerplate refactoring, automated test authoring, React/Streamlit UI scaffolding, and notebook formatting. All data assumptions, leakage fixes, chronological splits, metric computations, and evaluation artifacts were independently executed and verified offline against the supplied dataset.
+
+---
+
+<details>
+<summary><strong>Reused Technoverse 5.0 Hackathon Documentation (Secondary Reference)</strong></summary>
+
 # ⚡ FEEDER-24 — Intelligent Electricity Distribution Forecasting & Optimization
 
 **Technoverse 5.0 · Machine Learning Track · End-to-End Grid Control Room**
 
-[![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
-[![LightGBM](https://img.shields.io/badge/Model-LightGBM-02569B?style=for-the-badge&logo=leaflet&logoColor=white)](https://lightgbm.readthedocs.io/)
-[![OR-Tools](https://img.shields.io/badge/Optimizer-OR--Tools%20CP--SAT-4285F4?style=for-the-badge&logo=google&logoColor=white)](https://developers.google.com/optimization)
-[![Streamlit](https://img.shields.io/badge/Dashboard-Streamlit%20MVP-FF4B4B?style=for-the-badge&logo=streamlit&logoColor=white)](https://streamlit.io/)
-[![Tests](https://img.shields.io/badge/Tests-14%2F14%20Passing-10B981?style=for-the-badge&logo=pytest&logoColor=white)](tests/test_end_to_end.py)
 [![Model Size](https://img.shields.io/badge/Model%20Footprint-13.03%20MB-6366F1?style=for-the-badge)](models/)
 [![Inference Speed](https://img.shields.io/badge/CPU%20Inference-30.51s%20(15%20Windows)-F59E0B?style=for-the-badge)](predict.py)
 
@@ -144,4 +219,6 @@ pytest tests feeder24/tests -v
 
 ## 🏷️ Tags & Keywords
 
-`machine-learning` · `smart-grid` · `electricity-demand-forecasting` · `outage-prediction` · `mixed-integer-programming` · `or-tools` · `cp-sat` · `lightgbm` · `time-series` · `streamlit` · `technoverse-hackathon`
+`machine-learning` · `smart-grid` · `electricity-demand-forecasting` · `outage-prediction` · `mixed-integer-programming` · `or-tools` · `cp-sat` · `lightgbm` · `shap` · `calibration` · `time-series` · `streamlit` · `fastapi` · `react` · `aic354` · `technoverse-hackathon`
+
+</details>

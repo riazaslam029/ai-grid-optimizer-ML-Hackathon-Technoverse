@@ -32,6 +32,7 @@ export default function App() {
   const [block, setBlock] = useState(2);
 
   const [rowMeta, setRowMeta] = useState(null);
+  const [originalEditable, setOriginalEditable] = useState(null);
   const [inputs, setInputs] = useState({
     blk_temp_mean: 35,
     blk_humidity_mean: 55,
@@ -86,12 +87,18 @@ export default function App() {
         if (!res.ok) return;
         const data = await res.json();
         setRowMeta(data);
+        setOriginalEditable(data.editable);
         setInputs(data.editable);
       } catch {
         // handled by main banner
       }
     })();
   }, [feederId, date, block]);
+
+  const isHypothetical = Boolean(
+    originalEditable &&
+    Object.keys(originalEditable).some((k) => Math.abs(Number(inputs[k]) - Number(originalEditable[k])) > 1e-6)
+  );
 
   // 3. Run real model inference + SHAP + Reliability check
   const runInference = useCallback(async () => {
@@ -106,6 +113,7 @@ export default function App() {
         date,
         block,
         overrides: inputs,
+        is_hypothetical: isHypothetical,
         custom_max_depth: useCustomTree && (selectedModel === 'Decision Tree' || selectedModel === 'Random Forest') ? customDepth : null,
         custom_n_estimators: useCustomTree && selectedModel === 'Random Forest' ? customEstimators : null,
       };
@@ -426,7 +434,11 @@ export default function App() {
                           {(predResult.trip_prob * 100).toFixed(1)}<span className="text-xl font-mono font-normal">%</span>
                         </div>
                         <div className="mt-1.5 text-xs font-mono text-[#141110]/70">
-                          Ground Truth (this test block): <strong>{predResult.actual_trip === 1 ? 'TRIP OCCURRED (1)' : 'NO TRIP (0)'}</strong>
+                          {predResult.is_hypothetical ? (
+                            <span className="text-[#ef4a23] font-semibold">Hypothetical Edited Scenario (Ground truth unknown; no single-row confusion matrix)</span>
+                          ) : (
+                            <>Ground Truth (this test block): <strong>{predResult.actual_trip === 1 ? 'TRIP OCCURRED (1)' : 'NO TRIP (0)'}</strong></>
+                          )}
                         </div>
                       </div>
 
@@ -473,37 +485,37 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* Live Test Metrics + Confusion Matrix */}
+                  {/* Live Validation Metrics + Confusion Matrix (Rule 1: Threshold tuning on Validation ONLY) */}
                   <div className="bg-white rounded-2xl border border-[#141110]/12 p-5 shadow-sm grid sm:grid-cols-2 gap-4 items-center">
                     <div className="space-y-3">
                       <div className="font-mono text-[11px] uppercase text-[#141110]/60">
-                        Untouched Test Metrics @ τ = {threshold.toFixed(2)}
+                        Validation Set Metrics @ τ = {threshold.toFixed(2)} (Test Set Locked)
                       </div>
                       <div className="grid grid-cols-3 gap-2">
                         <div className="p-3 rounded-xl bg-[#faf3e4]">
-                          <div className="text-[10px] font-mono text-[#141110]/60">Precision</div>
-                          <div className="text-lg font-extrabold">{predResult.test_metrics_at_thr.precision.toFixed(3)}</div>
+                          <div className="text-[10px] font-mono text-[#141110]/60">Val Precision</div>
+                          <div className="text-lg font-extrabold">{predResult.val_metrics_at_thr.precision.toFixed(3)}</div>
                         </div>
                         <div className="p-3 rounded-xl bg-[#faf3e4]">
-                          <div className="text-[10px] font-mono text-[#141110]/60">Recall</div>
-                          <div className="text-lg font-extrabold">{predResult.test_metrics_at_thr.recall.toFixed(3)}</div>
+                          <div className="text-[10px] font-mono text-[#141110]/60">Val Recall</div>
+                          <div className="text-lg font-extrabold">{predResult.val_metrics_at_thr.recall.toFixed(3)}</div>
                         </div>
                         <div className="p-3 rounded-xl bg-[#faf3e4]">
-                          <div className="text-[10px] font-mono text-[#141110]/60">F1-Score</div>
-                          <div className="text-lg font-extrabold text-[#ef4a23]">{predResult.test_metrics_at_thr.f1.toFixed(3)}</div>
+                          <div className="text-[10px] font-mono text-[#141110]/60">Val F1-Score</div>
+                          <div className="text-lg font-extrabold text-[#ef4a23]">{predResult.val_metrics_at_thr.f1.toFixed(3)}</div>
                         </div>
                       </div>
                     </div>
 
                     <div>
                       <div className="font-mono text-[11px] uppercase text-[#141110]/60 mb-2">
-                        Test Confusion Matrix (N = 9,760 blocks)
+                        Validation Confusion Matrix (Mar–Apr 2026, N = 9,760)
                       </div>
                       <div className="grid grid-cols-2 gap-2 text-center font-mono text-xs">
-                        <div className="p-2.5 rounded-xl bg-[#b9c48a]/30">TN: <strong>{predResult.test_metrics_at_thr.confusion_matrix[0][0]}</strong></div>
-                        <div className="p-2.5 rounded-xl bg-[#ffd46e]/40">FP: <strong>{predResult.test_metrics_at_thr.confusion_matrix[0][1]}</strong></div>
-                        <div className="p-2.5 rounded-xl bg-[#ffd46e]/40">FN: <strong>{predResult.test_metrics_at_thr.confusion_matrix[1][0]}</strong></div>
-                        <div className="p-2.5 rounded-xl bg-[#ef4a23]/20">TP: <strong>{predResult.test_metrics_at_thr.confusion_matrix[1][1]}</strong></div>
+                        <div className="p-2.5 rounded-xl bg-[#b9c48a]/30">TN: <strong>{predResult.val_metrics_at_thr.confusion_matrix[0][0]}</strong></div>
+                        <div className="p-2.5 rounded-xl bg-[#ffd46e]/40">FP: <strong>{predResult.val_metrics_at_thr.confusion_matrix[0][1]}</strong></div>
+                        <div className="p-2.5 rounded-xl bg-[#ffd46e]/40">FN: <strong>{predResult.val_metrics_at_thr.confusion_matrix[1][0]}</strong></div>
+                        <div className="p-2.5 rounded-xl bg-[#ef4a23]/20">TP: <strong>{predResult.val_metrics_at_thr.confusion_matrix[1][1]}</strong></div>
                       </div>
                     </div>
                   </div>
@@ -594,7 +606,7 @@ export default function App() {
 
             <div className="grid lg:grid-cols-2 gap-6">
               <div className="bg-white rounded-2xl border border-[#141110]/12 p-5 shadow-sm space-y-3">
-                <h3 className="font-bold text-base">Test Set Coverage &amp; Error Separation (Checks 1–3)</h3>
+                <h3 className="font-bold text-base">Test Set Coverage &amp; Cohort Breakdown (Checks 1–3)</h3>
                 <div className="grid grid-cols-3 gap-3 text-center">
                   {Object.entries(meta.c2_reliability.coverage).map(([k, v]) => (
                     <div key={k} className="p-3 rounded-xl bg-[#faf3e4]">
@@ -606,48 +618,78 @@ export default function App() {
                 <table className="w-full text-xs text-left border-collapse mt-2">
                   <thead>
                     <tr className="border-b border-[#141110]/15 font-mono text-[11px] text-[#141110]/60">
-                      <th className="py-2">Cohort</th><th>Rows</th><th>Brier ↓</th><th>PR-AUC ↑</th><th>F1 ↑</th>
+                      <th className="py-2">Cohort</th><th>N</th><th>Pos / Neg</th><th>Cal Brier ↓</th><th>PR-AUC ↑</th><th>F1 ↑</th>
                     </tr>
                   </thead>
                   <tbody>
-                    <tr className="border-b border-[#141110]/10">
-                      <td className="py-2 font-semibold text-[#15803d]">Reliable (0 signals)</td>
-                      <td>{meta.c2_reliability.reliable.count}</td>
-                      <td className="font-mono">{meta.c2_reliability.reliable.brier}</td>
-                      <td className="font-mono">{meta.c2_reliability.reliable.pr_auc}</td>
-                      <td className="font-mono">{meta.c2_reliability.reliable.f1}</td>
-                    </tr>
-                    <tr className="border-b border-[#141110]/10">
-                      <td className="py-2 font-semibold text-[#ef4a23]">Flagged (Caution/Unreliable)</td>
-                      <td>{meta.c2_reliability.flagged.count}</td>
-                      <td className="font-mono">{meta.c2_reliability.flagged.brier}</td>
-                      <td className="font-mono">{meta.c2_reliability.flagged.pr_auc}</td>
-                      <td className="font-mono">{meta.c2_reliability.flagged.f1}</td>
-                    </tr>
+                    {[
+                      { label: 'Reliable (0 signals)', d: meta.c2_reliability.reliable, cls: 'text-[#15803d]' },
+                      { label: 'Caution (1 signal)', d: meta.c2_reliability.caution, cls: 'text-[#b45309]' },
+                      { label: 'Unreliable (2-3 / OOD)', d: meta.c2_reliability.unreliable, cls: 'text-[#ef4a23]' },
+                      { label: 'Combined Flagged', d: meta.c2_reliability.flagged, cls: 'text-[#991b1b]' },
+                    ].map((row) => (
+                      <tr key={row.label} className="border-b border-[#141110]/10">
+                        <td className={`py-2 font-semibold ${row.cls}`}>{row.label}</td>
+                        <td className="font-mono">{row.d.count}</td>
+                        <td className="font-mono">{row.d.positives} / {row.d.negatives}</td>
+                        <td className="font-mono">{row.d.brier_cal}</td>
+                        <td className="font-mono">{row.d.pr_auc ?? '—'}</td>
+                        <td className="font-mono">{row.d.f1}</td>
+                      </tr>
+                    ))}
                     <tr>
-                      <td className="py-2 text-[#141110]/65">Random-Flag Control (Brier)</td>
-                      <td>—</td>
-                      <td className="font-mono">{meta.c2_reliability.random_control.rel_brier} vs {meta.c2_reliability.random_control.flg_brier}</td>
+                      <td className="py-2 text-[#141110]/65">Random-Flag Control (Cal Brier)</td>
+                      <td>—</td><td>—</td>
+                      <td className="font-mono">{meta.c2_reliability.random_control.rel_brier_cal} vs {meta.c2_reliability.random_control.flg_brier_cal}</td>
                       <td>—</td><td>—</td>
                     </tr>
                   </tbody>
                 </table>
+                <div className="text-[11px] font-mono text-[#141110]/65 pt-1">
+                  IsolationForest score direction (higher=inlier): Train mean {meta.c2_reliability.ood_direction_check.train_mean} &gt; Val 5% {meta.c2_reliability.ood_direction_check.val_5pct_caution} &gt; Val 1% {meta.c2_reliability.ood_direction_check.val_1pct_extreme}.
+                </div>
               </div>
 
-              <div className="bg-white rounded-2xl border border-[#141110]/12 p-5 shadow-sm">
-                <h3 className="font-bold text-base mb-2">Check 4: Monthly Flag Rate vs. Summer Trip Surge (Nov 2025 – Jun 2026)</h3>
-                <div className="h-56">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <LineChart data={meta.c2_reliability.monthly_tracking}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="rgba(20,17,16,0.08)" />
-                      <XAxis dataKey="month" tick={{ fontSize: 11 }} />
-                      <YAxis tick={{ fontSize: 11 }} unit="%" />
-                      <Tooltip />
-                      <Legend />
-                      <Line type="monotone" dataKey="flag_rate_pct" name="Reliability Flagged (%)" stroke="#f59e0b" strokeWidth={2.5} />
-                      <Line type="monotone" dataKey="trip_rate_pct" name="Actual Trip Rate (%)" stroke="#ef4a23" strokeWidth={2.5} />
-                    </LineChart>
-                  </ResponsiveContainer>
+              <div className="bg-white rounded-2xl border border-[#141110]/12 p-5 shadow-sm space-y-4">
+                <div>
+                  <h3 className="font-bold text-base mb-2">Check 4: Monthly Flag Rate vs. Summer Trip Surge (Nov 2025 – Jun 2026)</h3>
+                  <div className="h-52">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <LineChart data={meta.c2_reliability.monthly_tracking}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="rgba(20,17,16,0.08)" />
+                        <XAxis dataKey="month" tick={{ fontSize: 11 }} />
+                        <YAxis tick={{ fontSize: 11 }} unit="%" />
+                        <Tooltip />
+                        <Legend />
+                        <Line type="monotone" dataKey="flag_rate_pct" name="Reliability Flagged (%)" stroke="#f59e0b" strokeWidth={2.5} />
+                        <Line type="monotone" dataKey="trip_rate_pct" name="Actual Trip Rate (%)" stroke="#ef4a23" strokeWidth={2.5} />
+                      </LineChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+                <div className="overflow-x-auto">
+                  <div className="font-mono text-[11px] uppercase text-[#141110]/60 mb-1">
+                    Rule 6: Validation Calibration Comparability Audit (Raw Balanced → Train-CV Platt Calibrated)
+                  </div>
+                  <table className="w-full text-[11px] text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-[#141110]/15 font-mono text-[#141110]/60">
+                        <th className="py-1.5">Model</th><th>Raw Mean</th><th>Raw Brier</th><th>Cal Mean</th><th>Cal Brier ↓</th><th>Cal ECE ↓</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {meta.c2_reliability.calibration_audit.map((ca) => (
+                        <tr key={ca.Model} className="border-b border-[#141110]/10">
+                          <td className="py-1.5 font-semibold">{ca.Model}</td>
+                          <td className="font-mono">{ca.Raw_Mean_Prob}</td>
+                          <td className="font-mono">{ca.Raw_Brier}</td>
+                          <td className="font-mono">{ca.Cal_Mean_Prob}</td>
+                          <td className="font-mono font-bold text-[#15803d]">{ca.Cal_Brier}</td>
+                          <td className="font-mono">{ca.Cal_ECE}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               </div>
             </div>
@@ -669,7 +711,7 @@ export default function App() {
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="border-b border-[#141110]/15 font-mono text-[11px] uppercase text-[#141110]/60">
-                    <th className="py-2.5 px-3">Algorithm</th><th>Family</th><th>PR-AUC ★</th><th>ROC-AUC</th><th>F1</th><th>Precision</th><th>Recall</th><th>Brier ↓</th><th>Val τ</th><th>Action</th>
+                    <th className="py-2.5 px-3">Algorithm</th><th>Family</th><th>PR-AUC ★</th><th>ROC-AUC</th><th>F1</th><th>Precision</th><th>Recall</th><th>Raw Brier</th><th>Cal Brier ↓</th><th>Val τ</th><th>Action</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -685,7 +727,8 @@ export default function App() {
                       <td className="py-2.5 px-3 font-mono">{m.F1.toFixed(4)}</td>
                       <td className="py-2.5 px-3 font-mono">{m.Precision.toFixed(4)}</td>
                       <td className="py-2.5 px-3 font-mono">{m.Recall.toFixed(4)}</td>
-                      <td className="py-2.5 px-3 font-mono">{m.Brier.toFixed(4)}</td>
+                      <td className="py-2.5 px-3 font-mono text-[#141110]/65">{m.Brier_Raw.toFixed(4)}</td>
+                      <td className="py-2.5 px-3 font-mono font-semibold text-[#15803d]">{m.Brier_Cal.toFixed(4)}</td>
                       <td className="py-2.5 px-3 font-mono">{m.Val_Thr.toFixed(3)}</td>
                       <td className="py-2.5 px-3">
                         <button
@@ -721,6 +764,21 @@ export default function App() {
               </div>
 
               <div className="bg-white rounded-2xl border border-[#141110]/12 p-5 shadow-sm">
+                <h3 className="font-bold text-sm mb-2">PR Curve — Final Selected Model ({meta.final_model_name})</h3>
+                <div className="h-64">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart data={meta.pr_curves[meta.final_model_name]}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="rgba(20,17,16,0.08)" />
+                      <XAxis dataKey="recall" type="number" domain={[0, 1]} tick={{ fontSize: 11 }} label={{ value: 'Recall', position: 'insideBottom', offset: -2, fontSize: 11 }} />
+                      <YAxis dataKey="precision" type="number" domain={[0, 1]} tick={{ fontSize: 11 }} label={{ value: 'Precision', angle: -90, position: 'insideLeft', fontSize: 11 }} />
+                      <Tooltip />
+                      <Line type="monotone" dataKey="precision" stroke="#15803d" strokeWidth={2.5} dot={false} />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+
+              <div className="bg-white rounded-2xl border border-[#141110]/12 p-5 shadow-sm">
                 <h3 className="font-bold text-sm mb-2">ROC Curve — Final Selected Model ({meta.final_model_name})</h3>
                 <div className="h-64">
                   <ResponsiveContainer width="100%" height="100%">
@@ -745,9 +803,11 @@ export default function App() {
           <div className="space-y-6">
             <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="bg-white rounded-2xl border border-[#141110]/12 p-4">
-                <div className="font-mono text-[11px] uppercase text-[#141110]/60">Check 1: Additivity Error</div>
-                <div className="text-2xl font-extrabold mt-1">{meta.c1_shap_checks.additivity_err.toExponential(2)}</div>
-                <div className="text-xs font-mono text-[#15803d] mt-1">{meta.c1_shap_checks.additivity_pass ? 'PASS (< 1e-5)' : 'CHECK'}</div>
+                <div className="font-mono text-[11px] uppercase text-[#141110]/60">Check 1: Additivity (Explicit Output Spaces)</div>
+                <div className="text-lg font-extrabold mt-1">LGB (log-odds) {meta.c1_shap_checks.additivity_err_lgb.toExponential(1)}</div>
+                <div className="text-[11px] font-mono text-[#15803d] mt-1">
+                  LR (log-odds) {meta.c1_shap_checks.additivity_err_lr.toExponential(1)} · RF (prob) {meta.c1_shap_checks.additivity_err_rf.toExponential(1)} (&lt; 1e-5)
+                </div>
               </div>
               <div className="bg-white rounded-2xl border border-[#141110]/12 p-4">
                 <div className="font-mono text-[11px] uppercase text-[#141110]/60">Check 2: Spearman ρ vs Perm</div>

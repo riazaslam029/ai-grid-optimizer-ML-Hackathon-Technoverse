@@ -121,9 +121,10 @@
   },
   "ood_caution_thr": 0.017654041932508243,
   "ood_extreme_thr": -0.028324698098631373,
-  "sigma_thr": 0.21384780815789045,
+  "sigma_thr": 0.027605881359888413,
   "delta_thr": 0.05,
   "test_positive_rate": 0.08452868852459017,
+  "val_positive_rate": 0.03954918032786885,
   "split_dates": {
     "train_end": "2026-02-28",
     "val_start": "2026-03-01",
@@ -2952,7 +2953,9 @@
     ]
   },
   "c1_shap_checks": {
-    "additivity_err": 7.549516567451064e-15,
+    "additivity_err_lgb": 7.549516567451064e-15,
+    "additivity_err_lr": 1.3322676295501878e-15,
+    "additivity_err_rf": 9.992007221626409e-16,
     "additivity_pass": true,
     "spearman_rho": 0.4311,
     "spearman_p": 0.006884294404856837,
@@ -3022,76 +3025,164 @@
         "feature": "lf_7d_p90",
         "mean_abs_shap": 0.0426
       }
-    ],
-    "linear_explainer_shape": [
-      200,
-      88
     ]
   },
   "c2_reliability": {
     "coverage": {
-      "Reliable": 58.53,
-      "Caution": 23.04,
-      "Unreliable": 18.42
+      "Reliable": 59.11,
+      "Unreliable": 23.32,
+      "Caution": 17.57
     },
+    "calibration_audit": [
+      {
+        "Model": "Logistic Regression",
+        "Val_Actual_Rate": 0.0395,
+        "Raw_Mean_Prob": 0.3896,
+        "Raw_Brier": 0.1833,
+        "Raw_ECE": 0.3501,
+        "Cal_Mean_Prob": 0.0451,
+        "Cal_Brier": 0.0361,
+        "Cal_ECE": 0.0057
+      },
+      {
+        "Model": "Decision Tree",
+        "Val_Actual_Rate": 0.0395,
+        "Raw_Mean_Prob": 0.3843,
+        "Raw_Brier": 0.1727,
+        "Raw_ECE": 0.3449,
+        "Cal_Mean_Prob": 0.045,
+        "Cal_Brier": 0.0365,
+        "Cal_ECE": 0.0072
+      },
+      {
+        "Model": "Random Forest",
+        "Val_Actual_Rate": 0.0395,
+        "Raw_Mean_Prob": 0.3628,
+        "Raw_Brier": 0.153,
+        "Raw_ECE": 0.3233,
+        "Cal_Mean_Prob": 0.0444,
+        "Cal_Brier": 0.0362,
+        "Cal_ECE": 0.0053
+      },
+      {
+        "Model": "Gradient Boosting",
+        "Val_Actual_Rate": 0.0395,
+        "Raw_Mean_Prob": 0.3736,
+        "Raw_Brier": 0.1639,
+        "Raw_ECE": 0.3341,
+        "Cal_Mean_Prob": 0.0431,
+        "Cal_Brier": 0.0359,
+        "Cal_ECE": 0.0046
+      },
+      {
+        "Model": "Gaussian Naive Bayes",
+        "Val_Actual_Rate": 0.0395,
+        "Raw_Mean_Prob": 0.2594,
+        "Raw_Brier": 0.2365,
+        "Raw_ECE": 0.2442,
+        "Cal_Mean_Prob": 0.0445,
+        "Cal_Brier": 0.0367,
+        "Cal_ECE": 0.005
+      },
+      {
+        "Model": "LightGBM",
+        "Val_Actual_Rate": 0.0395,
+        "Raw_Mean_Prob": 0.3311,
+        "Raw_Brier": 0.1413,
+        "Raw_ECE": 0.2916,
+        "Cal_Mean_Prob": 0.0472,
+        "Cal_Brier": 0.0358,
+        "Cal_ECE": 0.0095
+      }
+    ],
     "reliable": {
-      "count": 5713,
-      "brier": 0.1461,
-      "pr_auc": 0.1507,
-      "f1": 0.1774
+      "count": 5769,
+      "positives": 199,
+      "negatives": 5570,
+      "pos_rate": 0.0345,
+      "brier_cal": 0.0328,
+      "pr_auc": 0.0751,
+      "f1": 0.0524
+    },
+    "caution": {
+      "count": 1715,
+      "positives": 160,
+      "negatives": 1555,
+      "pos_rate": 0.0933,
+      "brier_cal": 0.0807,
+      "pr_auc": 0.2385,
+      "f1": 0.2467
+    },
+    "unreliable": {
+      "count": 2276,
+      "positives": 466,
+      "negatives": 1810,
+      "pos_rate": 0.2047,
+      "brier_cal": 0.1413,
+      "pr_auc": 0.4996,
+      "f1": 0.4236
     },
     "flagged": {
-      "count": 4047,
-      "brier": 0.3402,
-      "pr_auc": 0.441,
-      "f1": 0.3928
+      "count": 3991,
+      "positives": 626,
+      "negatives": 3365,
+      "pos_rate": 0.1569,
+      "brier_cal": 0.1153,
+      "pr_auc": 0.4384,
+      "f1": 0.385
     },
     "random_control": {
-      "rel_brier": 0.225,
-      "flg_brier": 0.2288
+      "rel_brier_cal": 0.0663,
+      "flg_brier_cal": 0.0668
     },
     "monthly_tracking": [
       {
         "month": "2025-11",
-        "flag_rate_pct": 15.56,
+        "flag_rate_pct": 11.39,
         "trip_rate_pct": 3.48
       },
       {
         "month": "2025-12",
-        "flag_rate_pct": 15.32,
+        "flag_rate_pct": 14.31,
         "trip_rate_pct": 4.18
       },
       {
         "month": "2026-01",
-        "flag_rate_pct": 16.65,
+        "flag_rate_pct": 14.29,
         "trip_rate_pct": 4.28
       },
       {
         "month": "2026-02",
-        "flag_rate_pct": 14.71,
+        "flag_rate_pct": 11.81,
         "trip_rate_pct": 3.46
       },
       {
         "month": "2026-03",
-        "flag_rate_pct": 15.83,
+        "flag_rate_pct": 11.59,
         "trip_rate_pct": 3.45
       },
       {
         "month": "2026-04",
-        "flag_rate_pct": 17.96,
+        "flag_rate_pct": 16.04,
         "trip_rate_pct": 4.48
       },
       {
         "month": "2026-05",
-        "flag_rate_pct": 34.72,
+        "flag_rate_pct": 33.33,
         "trip_rate_pct": 7.2
       },
       {
         "month": "2026-06",
-        "flag_rate_pct": 48.44,
+        "flag_rate_pct": 48.71,
         "trip_rate_pct": 9.75
       }
-    ]
+    ],
+    "ood_direction_check": {
+      "train_mean": 0.0791,
+      "val_5pct_caution": 0.0177,
+      "val_1pct_extreme": -0.0283,
+      "direction": "higher_is_inlier"
+    }
   },
-  "train_time_total_s": 189.47
+  "train_time_total_s": 297.17
 }

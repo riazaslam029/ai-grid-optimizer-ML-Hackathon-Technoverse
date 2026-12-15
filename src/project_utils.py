@@ -275,3 +275,151 @@ def validate_app_inputs(temp_c: float, humidity: float, lf_mean: float, complain
     if complaints < 0 or complaints > 100:
         errors.append("Complaints snapshot must be between 0 and 100.")
     return errors
+
+
+def compute_ece(y_true: np.ndarray, y_prob: np.ndarray, n_bins: int = 10) -> float:
+    """Compute Expected Calibration Error (ECE) with uniform probability bins."""
+    bins = np.linspace(0.0, 1.0, n_bins + 1)
+    ece = 0.0
+    n = len(y_true)
+    for i in range(n_bins):
+        lo, hi = bins[i], bins[i + 1]
+        mask = (y_prob >= lo) & (y_prob <= hi if i == n_bins - 1 else y_prob < hi)
+        if mask.any():
+            ece += (mask.sum() / n) * abs(float(y_true[mask].mean()) - float(y_prob[mask].mean()))
+    return float(ece)
+
+
+def build_feature_row(
+    feeder_id: str,
+    date_str: str,
+    block: int,
+    cleaned: Dict[str, pd.DataFrame],
+    overrides: Dict[str, float] | None = None,
+) -> pd.DataFrame:
+    """Build a complete single-row feature DataFrame for (feeder_id, date_str, block)
+    directly from cleaned dataset tables using strictly [D-7d, D-1d] history + target weather.
+    """
+    feeders = cleaned["feeders"]
+    f_row = feeders[feeders["feeder_id"] == feeder_id]
+    if f_row.empty:
+        raise ValueError(f"Unknown feeder_id: {feeder_id}")
+    f_meta = f_row.iloc[0]
+
+    target_dt = pd.to_datetime(date_str)
+    hist_start = target_dt - pd.Timedelta(days=7)
+    hist_end = target_dt - pd.Timedelta(seconds=1)
+
+    # 1. 7-day meter history (strictly [D-7d 00:00 .. D-1d 23:00])
+    m_sub = cleaned["meter"]
+    m_win = m_sub[(m_sub["feeder_id"] == feeder_id) & (m_sub["ts_pkt"] >= hist_start) & (m_sub["ts_pkt"] <= hist_end)].copy()
+    hrs = pd.date_range(hist_start, target_dt - pd.Timedelta(hours=1), freq="1h")
+    grid = pd.DataFrame({"ts_pkt": hrs}).merge(m_win[["ts_pkt", "load", "voltage_kv"]], on="ts_pkt", how="left")
+
+    shed_sub = cleaned["shedding"]
+    shed_win = shed_sub[(shed_sub["feeder_id"] == feeder_id) & (shed_sub["end_dt"] > hist_start) & (shed_sub["start_dt"] <= hist_end)]
+    shed_df = _hourly_overlap_map(shed_win, "start_dt", "end_dt").rename(columns={"frac": "shed_frac"})
+
+    trip_sub = cleaned["trips"]
+    trip_win = trip_sub[(trip_sub["feeder_id"] == feeder_id) & (trip_sub["restored_dt"] > hist_start) & (trip_sub["trip_dt"] <= hist_end)]
+    trip_df = _hourly_overlap_map(trip_win, "trip_dt", "restored_dt").rename(columns={"frac": "trip_frac"})
+
+    grid = grid.merge(shed_df[["ts_pkt", "shed_frac"]] if not shed_df.empty else pd.DataFrame(columns=["ts_pkt", "shed_frac"]), on="ts_pkt", how="left")
+    grid = grid.merge(trip_df[["ts_pkt", "trip_frac"]] if not trip_df.empty else pd.DataFrame(columns=["ts_pkt", "trip_frac"]), on="ts_pkt", how="left")
+    grid["shed_frac"] = grid["shed_frac"].fillna(0.0)
+    grid["trip_frac"] = grid["trip_frac"].fillna(0.0)
+
+    cap = float(f_meta["capacity_mw"])
+    unc = (grid["load"] > 0) & (grid["voltage_kv"] > 0) & (grid["shed_frac"] == 0) & (grid["trip_frac"] == 0)
+    grid["lf_base"] = np.where(unc, grid["load"] / cap, np.nan)
+    grid["pos_volt"] = np.where(grid["voltage_kv"] > 0, grid["voltage_kv"], np.nan)
+    grid["is_low_volt"] = ((grid["voltage_kv"] > 0) & (grid["voltage_kv"] < 10.65)).astype(int)
+    grid["block"] = grid["ts_pkt"].dt.hour // 6
+
+    lf_vals = grid["lf_base"].dropna().to_numpy()
+    lf_7d_mean = float(np.mean(lf_vals)) if len(lf_vals) else np.nan
+    lf_7d_max = float(np.max(lf_vals)) if len(lf_vals) else np.nan
+    lf_7d_p90 = float(np.percentile(lf_vals, 90)) if len(lf_vals) else np.nan
+    blk_lf_vals = grid.loc[grid["block"] == block, "lf_base"].dropna().to_numpy()
+    hist_blk_lf_mean = float(np.mean(blk_lf_vals)) if len(blk_lf_vals) else lf_7d_mean
+
+    pv_vals = grid["pos_volt"].dropna().to_numpy()
+    hist_7d_volt_mean = float(np.mean(pv_vals)) if len(pv_vals) else np.nan
+    hist_7d_volt_min = float(np.min(pv_vals)) if len(pv_vals) else np.nan
+    hist_7d_low_volt_hours = float(grid["is_low_volt"].sum())
+    hist_7d_shed_hours = float(grid["shed_frac"].sum())
+    d1_start = target_dt - pd.Timedelta(days=1)
+    shed_hours_1d = float(grid.loc[grid["ts_pkt"] >= d1_start, "shed_frac"].sum())
+    hist_7d_trip_hours = float(grid["trip_frac"].sum())
+
+    # 2. 7-day trip history (feeder + station)
+    t_f_7d = trip_sub[(trip_sub["feeder_id"] == feeder_id) & (trip_sub["trip_dt"] >= hist_start) & (trip_sub["trip_dt"] < target_dt)]
+    trips_7d_count = float(len(t_f_7d))
+    trips_3d_count = float((t_f_7d["trip_dt"] >= (target_dt - pd.Timedelta(days=3))).sum())
+    trips_1d_count = float((t_f_7d["trip_dt"] >= d1_start).sum())
+    trips_same_block_7d = float((t_f_7d["trip_dt"].dt.hour // 6 == block).sum())
+    blk_start_dt = target_dt + pd.Timedelta(hours=block * 6)
+    if len(t_f_7d) > 0:
+        hours_since_last_trip = float(np.clip((blk_start_dt - t_f_7d["trip_dt"].max()).total_seconds() / 3600.0, 0.0, 200.0))
+    else:
+        hours_since_last_trip = 200.0
+
+    gs_feeders = set(feeders.loc[feeders["grid_station"] == f_meta["grid_station"], "feeder_id"])
+    t_st_7d = trip_sub[(trip_sub["feeder_id"].isin(gs_feeders)) & (trip_sub["trip_dt"] >= hist_start) & (trip_sub["trip_dt"] < target_dt)]
+    station_trips_7d_count = float(len(t_st_7d))
+
+    # 3. Target-day weather & calendar + 00:00 complaints_snap
+    w_day = cleaned["weather"][cleaned["weather"]["ts_pkt"].dt.floor("D") == target_dt].copy()
+    w_blk = w_day[w_day["ts_pkt"].dt.hour // 6 == block]
+    cal_row = cleaned["calendar"][cleaned["calendar"]["date"] == date_str]
+    is_hol = int(cal_row["is_holiday"].iloc[0]) if not cal_row.empty else 0
+    ramadan = int(cal_row["ramadan"].iloc[0]) if not cal_row.empty else 0
+
+    lbl_row = cleaned["labels"][(cleaned["labels"]["feeder_id"] == feeder_id) & (cleaned["labels"]["date"] == date_str) & (cleaned["labels"]["block"] == block)]
+    comp_snap = float(lbl_row["complaints_snap"].iloc[0]) if (not lbl_row.empty and pd.notna(lbl_row["complaints_snap"].iloc[0])) else 0.0
+
+    row_dict = {
+        "feeder_id": str(f_meta["feeder_id"]),
+        "grid_station": str(f_meta["grid_station"]),
+        "category": str(f_meta["category"]),
+        "loss_band": str(f_meta["loss_band"]),
+        "block": int(block),
+        "critical": int(f_meta["critical"]),
+        "capacity_mw": float(f_meta["capacity_mw"]),
+        "transformer_age_years": int(f_meta["transformer_age_years"]),
+        "priority_weight": float(f_meta["priority_weight"]),
+        "dow": int(target_dt.day_of_week),
+        "is_weekend": int(target_dt.day_of_week >= 5),
+        "month": int(target_dt.month),
+        "is_holiday": is_hol,
+        "ramadan": ramadan,
+        "complaints_snap": comp_snap,
+        "blk_temp_mean": float(w_blk["temp_c"].mean()) if not w_blk.empty else np.nan,
+        "blk_temp_max": float(w_blk["temp_c"].max()) if not w_blk.empty else np.nan,
+        "blk_humidity_mean": float(w_blk["humidity"].mean()) if not w_blk.empty else np.nan,
+        "blk_wind_max": float(w_blk["wind_kmh"].max()) if not w_blk.empty else np.nan,
+        "blk_rain_sum": float(w_blk["rain_mm"].sum()) if not w_blk.empty else np.nan,
+        "blk_cloud_mean": float(w_blk["cloud_pct"].mean()) if not w_blk.empty else np.nan,
+        "day_temp_max": float(w_day["temp_c"].max()) if not w_day.empty else np.nan,
+        "lf_7d_mean": lf_7d_mean,
+        "lf_7d_max": lf_7d_max,
+        "lf_7d_p90": lf_7d_p90,
+        "hist_blk_lf_mean": hist_blk_lf_mean,
+        "hist_7d_volt_mean": hist_7d_volt_mean,
+        "hist_7d_volt_min": hist_7d_volt_min,
+        "hist_7d_low_volt_hours": hist_7d_low_volt_hours,
+        "hist_7d_shed_hours": hist_7d_shed_hours,
+        "shed_hours_1d": shed_hours_1d,
+        "hist_7d_trip_hours": hist_7d_trip_hours,
+        "trips_7d_count": trips_7d_count,
+        "trips_3d_count": trips_3d_count,
+        "trips_1d_count": trips_1d_count,
+        "trips_same_block_7d": trips_same_block_7d,
+        "hours_since_last_trip": hours_since_last_trip,
+        "station_trips_7d_count": station_trips_7d_count,
+    }
+    if overrides:
+        for k, v in overrides.items():
+            if k in row_dict:
+                row_dict[k] = v
+    return pd.DataFrame([row_dict])[ALL_FEATURES]

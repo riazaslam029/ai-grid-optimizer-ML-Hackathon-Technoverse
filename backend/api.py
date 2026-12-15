@@ -29,13 +29,15 @@ from src.project_utils import (
     CAT_FEATURES,
     NUM_FEATURES,
     RANDOM_STATE,
+    build_feature_row,
+    load_and_clean_raw,
     validate_app_inputs,
 )
 
 MODELS_DIR = ROOT / "aic354_models"
 REPORTS_DIR = ROOT / "aic354_reports"
 
-app = FastAPI(title="FEEDER-24 AIC354 ML Backend", version="1.0.0")
+app = FastAPI(title="FEEDER-24 AIC354 ML Backend", version="2.0.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -44,6 +46,13 @@ app.add_middleware(
 )
 
 STATE: Dict[str, Any] = {}
+
+
+def _apply_platt(cal, raw_prob: float) -> float:
+    eps = 1e-6
+    p = float(np.clip(raw_prob, eps, 1.0 - eps))
+    logit = np.array([[np.log(p / (1.0 - p))]])
+    return float(cal.predict_proba(logit)[0, 1])
 
 
 @app.on_event("startup")
@@ -61,43 +70,43 @@ def load_artifacts_on_startup() -> None:
 
     with open(MODELS_DIR / "reliability_iforest.pkl", "rb") as f:
         iforest = pickle.load(f)
+    with open(MODELS_DIR / "calibrators.pkl", "rb") as f:
+        calibrators = pickle.load(f)
 
+    val_preds = pd.read_csv(REPORTS_DIR / "val_predictions.csv")
     test_preds = pd.read_csv(REPORTS_DIR / "test_predictions.csv")
     cmp_df = pd.read_csv(REPORTS_DIR / "model_comparison_test.csv")
     test_df = pd.read_pickle(REPORTS_DIR / "test_features.pkl")
     train_df = pd.read_pickle(REPORTS_DIR / "train_features.pkl")
+    cleaned = load_and_clean_raw(ROOT / "data")
 
-    # Build explainers for tree models and Logistic Regression
-    tree_explainer_lgb = shap.TreeExplainer(models["LightGBM"].named_steps["clf"])
+    # Classifier-specific SHAP explainers (Rule 5)
+    ord_cols = NUM_FEATURES + CAT_FEATURES
+    exp_lgb = shap.TreeExplainer(models["LightGBM"].named_steps["clf"])
+    exp_gb = shap.TreeExplainer(models["Gradient Boosting"].named_steps["clf"])
+    exp_dt = shap.TreeExplainer(models["Decision Tree"].named_steps["clf"])
+    exp_rf = shap.TreeExplainer(models["Random Forest"].named_steps["clf"])
+
     lr_pipe = models["Logistic Regression"]
     X_tr_ohe_bg = lr_pipe.named_steps["prep"].transform(train_df[ALL_FEATURES].iloc[:1000])
-    lin_explainer = shap.LinearExplainer(lr_pipe.named_steps["clf"], X_tr_ohe_bg)
+    exp_lr = shap.LinearExplainer(lr_pipe.named_steps["clf"], X_tr_ohe_bg)
 
-    # Identify 3 real test-set presets
+    nb_pipe = models["Gaussian Naive Bayes"]
+    X_tr_nb_bg = nb_pipe.named_steps["prep"].transform(train_df[ALL_FEATURES].iloc[:100])
+    exp_nb = shap.Explainer(lambda x: nb_pipe.named_steps["clf"].predict_proba(x)[:, 1], X_tr_nb_bg)
+
+    # 3 real test presets
     peak_row = test_df.sort_values(["blk_temp_mean", "lf_7d_mean"], ascending=False).iloc[0]
     comp_row = test_df.sort_values(["complaints_snap", "trips_7d_count"], ascending=False).iloc[0]
     calm_row = test_df.sort_values(["blk_temp_mean", "complaints_snap"], ascending=True).iloc[0]
 
     presets = {
-        "summer_peak": {
-            "feeder_id": str(peak_row["feeder_id"]),
-            "date": str(peak_row["date"]),
-            "block": int(peak_row["block"]),
-        },
-        "high_complaints": {
-            "feeder_id": str(comp_row["feeder_id"]),
-            "date": str(comp_row["date"]),
-            "block": int(comp_row["block"]),
-        },
-        "cool_baseline": {
-            "feeder_id": str(calm_row["feeder_id"]),
-            "date": str(calm_row["date"]),
-            "block": int(calm_row["block"]),
-        },
+        "summer_peak": {"feeder_id": str(peak_row["feeder_id"]), "date": str(peak_row["date"]), "block": int(peak_row["block"])},
+        "high_complaints": {"feeder_id": str(comp_row["feeder_id"]), "date": str(comp_row["date"]), "block": int(comp_row["block"])},
+        "cool_baseline": {"feeder_id": str(calm_row["feeder_id"]), "date": str(calm_row["date"]), "block": int(calm_row["block"])},
     }
 
-    # Reused secondary hackathon control-room sample (non-graded)
-    reused = {"available": False, "rows": []}
+    reused = {"available": False}
     sub_b_p = ROOT / "submissions" / "submission_b.csv"
     sub_c_p = ROOT / "submissions" / "submission_c.csv"
     tb_rows_p = ROOT / "data" / "test" / "task_b_rows.csv"
@@ -117,13 +126,23 @@ def load_artifacts_on_startup() -> None:
     STATE.update({
         "meta": meta,
         "models": models,
+        "calibrators": calibrators,
         "iforest": iforest,
+        "val_preds": val_preds,
         "test_preds": test_preds,
         "cmp_df": cmp_df,
         "test_df": test_df,
         "train_df": train_df,
-        "tree_explainer_lgb": tree_explainer_lgb,
-        "lin_explainer": lin_explainer,
+        "cleaned": cleaned,
+        "ord_cols": ord_cols,
+        "explainers": {
+            "LightGBM": exp_lgb,
+            "Gradient Boosting": exp_gb,
+            "Decision Tree": exp_dt,
+            "Random Forest": exp_rf,
+            "Logistic Regression": exp_lr,
+            "Gaussian Naive Bayes": exp_nb,
+        },
         "presets": presets,
         "reused": reused,
         "custom_cache": {},
@@ -137,6 +156,7 @@ class PredictRequest(BaseModel):
     date: str
     block: int
     overrides: Optional[Dict[str, float]] = None
+    is_hypothetical: bool = False
     custom_max_depth: Optional[int] = None
     custom_n_estimators: Optional[int] = None
 
@@ -145,12 +165,11 @@ class PredictRequest(BaseModel):
 def get_meta() -> Dict[str, Any]:
     meta = STATE["meta"]
     test_df = STATE["test_df"]
-    feeders = sorted(test_df["feeder_id"].unique().tolist())
-    dates = sorted(test_df["date"].unique().tolist())
     return {
         "final_model_name": meta["final_model_name"],
         "threshold": meta["threshold"],
         "test_positive_rate": meta["test_positive_rate"],
+        "val_positive_rate": meta["val_positive_rate"],
         "split_dates": meta["split_dates"],
         "best_configs": meta["best_configs"],
         "comparison": STATE["cmp_df"].to_dict(orient="records"),
@@ -158,8 +177,8 @@ def get_meta() -> Dict[str, Any]:
         "pr_curves": meta["pr_curves"],
         "c1_shap_checks": meta["c1_shap_checks"],
         "c2_reliability": meta["c2_reliability"],
-        "feeders": feeders,
-        "dates": dates,
+        "feeders": sorted(test_df["feeder_id"].unique().tolist()),
+        "dates": sorted(test_df["date"].unique().tolist()),
         "presets": STATE["presets"],
         "reused_control_room": STATE["reused"],
     }
@@ -214,6 +233,50 @@ def _get_or_fit_custom_tree(model_name: str, max_depth: int, n_estimators: int) 
     return pipe
 
 
+def _explain_single_row(model_name: str, pipe: Pipeline, row_df: pd.DataFrame, is_custom: bool) -> Dict[str, Any]:
+    """Compute genuine classifier-specific SHAP values with explicit output-space metadata (Rule 5)."""
+    ord_cols = STATE["ord_cols"]
+    if model_name in ("LightGBM", "Gradient Boosting", "Decision Tree", "Random Forest"):
+        x_ord = pd.DataFrame(pipe.named_steps["prep"].transform(row_df[ALL_FEATURES]), columns=ord_cols)
+        exp = shap.TreeExplainer(pipe.named_steps["clf"]) if is_custom else STATE["explainers"][model_name]
+        sv_r = exp.shap_values(x_ord)
+        if isinstance(sv_r, list):
+            sv = sv_r[1][0]
+            base_val = float(exp.expected_value[1])
+        elif getattr(sv_r, "ndim", 2) == 3:
+            sv = sv_r[0, :, 1]
+            base_val = float(exp.expected_value[1])
+        else:
+            sv = sv_r[0]
+            base_val = float(exp.expected_value if np.ndim(exp.expected_value) == 0 else exp.expected_value[0])
+        space = "log-odds" if model_name in ("LightGBM", "Gradient Boosting") else "probability"
+        shap_list = [{"feature": c, "shap_value": round(float(v), 4), "raw_value": str(round(float(x_ord[c].iloc[0]), 3))} for c, v in zip(ord_cols, sv)]
+        method = f"TreeExplainer ({model_name}, {space} space)"
+    elif model_name == "Logistic Regression":
+        x_ohe = pipe.named_steps["prep"].transform(row_df[ALL_FEATURES])
+        exp = STATE["explainers"]["Logistic Regression"]
+        sv = exp.shap_values(x_ohe)[0]
+        base_val = float(exp.expected_value)
+        names = list(pipe.named_steps["prep"].get_feature_names_out())
+        shap_list = [{"feature": n.replace("num__", "").replace("cat__", ""), "shap_value": round(float(v), 4), "raw_value": ""} for n, v in zip(names, sv)]
+        space = "log-odds"
+        method = "LinearExplainer (Logistic Regression, log-odds space)"
+    else:
+        # Gaussian Naive Bayes via PermutationExplainer in probability space
+        x_ohe = pipe.named_steps["prep"].transform(row_df[ALL_FEATURES])
+        exp = STATE["explainers"]["Gaussian Naive Bayes"]
+        sv_exp = exp(x_ohe, max_evals=2 * x_ohe.shape[1] + 2)
+        sv = sv_exp.values[0]
+        base_val = float(sv_exp.base_values[0])
+        names = list(pipe.named_steps["prep"].get_feature_names_out())
+        shap_list = [{"feature": n.replace("num__", "").replace("cat__", ""), "shap_value": round(float(v), 4), "raw_value": ""} for n, v in zip(names, sv)]
+        space = "probability"
+        method = "PermutationExplainer (Gaussian Naive Bayes, probability space)"
+
+    top10 = sorted(shap_list, key=lambda d: abs(d["shap_value"]), reverse=True)[:10]
+    return {"method": method, "output_space": space, "base_value": round(base_val, 4), "top_contributions": top10}
+
+
 @app.post("/api/predict")
 def predict(req: PredictRequest) -> Dict[str, Any]:
     if req.model_name not in STATE["models"]:
@@ -221,16 +284,11 @@ def predict(req: PredictRequest) -> Dict[str, Any]:
     if not (0.01 <= req.threshold <= 0.99):
         raise HTTPException(status_code=422, detail="Threshold must be between 0.01 and 0.99")
 
-    test_df = STATE["test_df"]
-    sub = test_df[(test_df["feeder_id"] == req.feeder_id) & (test_df["date"] == req.date) & (test_df["block"] == req.block)]
-    if sub.empty:
-        raise HTTPException(status_code=404, detail="Test row not found")
-
-    row_df = sub.iloc[[0]].copy()
-    ov = req.overrides or {}
-    for k, v in ov.items():
-        if k in row_df.columns:
-            row_df[k] = v
+    # Build row using actual dataset & feature engineering logic (Rule 3!)
+    try:
+        row_df = build_feature_row(req.feeder_id, req.date, req.block, STATE["cleaned"], overrides=req.overrides)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
 
     errs = validate_app_inputs(
         float(row_df["blk_temp_mean"].iloc[0]),
@@ -251,73 +309,46 @@ def predict(req: PredictRequest) -> Dict[str, Any]:
     prob = float(active_pipe.predict_proba(row_df[ALL_FEATURES])[:, 1][0])
     flag = int(prob >= req.threshold)
 
-    # Live Test Confusion Matrix + Metrics at selected threshold
+    # Rule 1: Threshold tuning metrics MUST come from VALIDATION predictions, never Test labels!
+    val_df = STATE["train_df"]  # only used if custom tree needs val_df; wait: get val_preds
     if is_custom:
-        tp_all = active_pipe.predict_proba(test_df[ALL_FEATURES])[:, 1]
+        # Score on validation split (stored rows in val_predictions share feeder/date/block)
+        vp_tbl = STATE["val_preds"]
+        # Recompute val features slice from test/val? Use cached val_df features if needed; for fast preview load from cleaned
+        val_sub = STATE["test_df"].iloc[:0]  # fallback unused
+        # Actually build validation feature slice once lazily
+        if "val_df" not in STATE:
+            from src.project_utils import build_feature_table, split_chronological
+            _, vdf, _ = split_chronological(build_feature_table(STATE["cleaned"], drop_first_7_days=True))
+            STATE["val_df"] = vdf
+        vp_all = active_pipe.predict_proba(STATE["val_df"][ALL_FEATURES])[:, 1]
     else:
-        tp_all = STATE["test_preds"][req.model_name].to_numpy()
-    y_t = STATE["test_preds"]["trip"].to_numpy()
-    pred_bin = (tp_all >= req.threshold).astype(int)
-    cm = confusion_matrix(y_t, pred_bin).tolist()
+        vp_all = STATE["val_preds"][req.model_name].to_numpy()
+    y_val = STATE["val_preds"]["trip"].to_numpy()
+    pred_bin_val = (vp_all >= req.threshold).astype(int)
+    cm_val = confusion_matrix(y_val, pred_bin_val).tolist()
 
-    # Local SHAP explanation for selected row
-    if req.model_name == "LightGBM":
-        ord_cols = NUM_FEATURES + CAT_FEATURES
-        x_ord = pd.DataFrame(active_pipe.named_steps["prep"].transform(row_df[ALL_FEATURES]), columns=ord_cols)
-        sv_r = STATE["tree_explainer_lgb"].shap_values(x_ord)
-        sv = (sv_r[1] if isinstance(sv_r, list) else sv_r)[0]
-        base_val = float(STATE["tree_explainer_lgb"].expected_value[1] if isinstance(STATE["tree_explainer_lgb"].expected_value, (list, np.ndarray)) else STATE["tree_explainer_lgb"].expected_value)
-        shap_list = [{"feature": col, "shap_value": round(float(val), 4), "raw_value": str(round(float(x_ord[col].iloc[0]), 3))} for col, val in zip(ord_cols, sv)]
-        shap_method = "TreeExplainer (exact LightGBM log-odds)"
-    elif req.model_name == "Logistic Regression":
-        x_ohe = active_pipe.named_steps["prep"].transform(row_df[ALL_FEATURES])
-        sv = STATE["lin_explainer"].shap_values(x_ohe)[0]
-        names = list(active_pipe.named_steps["prep"].get_feature_names_out())
-        base_val = float(STATE["lin_explainer"].expected_value)
-        shap_list = [{"feature": n.replace("num__", "").replace("cat__", ""), "shap_value": round(float(v), 4), "raw_value": ""} for n, v in zip(names, sv)]
-        shap_method = "LinearExplainer (Logistic Regression log-odds)"
-    elif req.model_name in ("Decision Tree", "Random Forest"):
-        ord_cols = NUM_FEATURES + CAT_FEATURES
-        x_ord = pd.DataFrame(active_pipe.named_steps["prep"].transform(row_df[ALL_FEATURES]), columns=ord_cols)
-        exp_t = shap.TreeExplainer(active_pipe.named_steps["clf"])
-        sv_r = exp_t.shap_values(x_ord)
-        # sklearn trees return (n, feats, 2) or list of 2
-        if isinstance(sv_r, list):
-            sv = sv_r[1][0]
-            base_val = float(exp_t.expected_value[1])
-        elif sv_r.ndim == 3:
-            sv = sv_r[0, :, 1]
-            base_val = float(exp_t.expected_value[1])
-        else:
-            sv = sv_r[0]
-            base_val = float(exp_t.expected_value)
-        shap_list = [{"feature": col, "shap_value": round(float(val), 4), "raw_value": str(round(float(x_ord[col].iloc[0]), 3))} for col, val in zip(ord_cols, sv)]
-        shap_method = f"TreeExplainer ({req.model_name})"
-    else:
-        # Fallback to LightGBM TreeExplainer context if model lacks exact Tree/LinearExplainer
-        ord_cols = NUM_FEATURES + CAT_FEATURES
-        x_ord = pd.DataFrame(STATE["models"]["LightGBM"].named_steps["prep"].transform(row_df[ALL_FEATURES]), columns=ord_cols)
-        sv_r = STATE["tree_explainer_lgb"].shap_values(x_ord)
-        sv = (sv_r[1] if isinstance(sv_r, list) else sv_r)[0]
-        base_val = float(STATE["tree_explainer_lgb"].expected_value[1] if isinstance(STATE["tree_explainer_lgb"].expected_value, (list, np.ndarray)) else STATE["tree_explainer_lgb"].expected_value)
-        shap_list = [{"feature": col, "shap_value": round(float(val), 4), "raw_value": str(round(float(x_ord[col].iloc[0]), 3))} for col, val in zip(ord_cols, sv)]
-        shap_method = f"Surrogate TreeExplainer (LightGBM reference)"
+    # Rule 2: Only expose ground truth when unmodified real row; never for hypothetical edited scenario
+    actual_trip: Optional[int] = None
+    if not req.is_hypothetical:
+        m = STATE["test_df"][(STATE["test_df"]["feeder_id"] == req.feeder_id) & (STATE["test_df"]["date"] == req.date) & (STATE["test_df"]["block"] == req.block)]
+        if not m.empty:
+            actual_trip = int(m["trip"].iloc[0])
 
-    shap_top = sorted(shap_list, key=lambda d: abs(d["shap_value"]), reverse=True)[:10]
+    # Rule 5: Classifier-specific SHAP
+    shap_res = _explain_single_row(req.model_name, active_pipe, row_df, is_custom)
 
-    # Part C2: 3-signal Reliability Checker on this exact row
+    # Rule 6 & 9: Reliability Checker using CALIBRATED 6-model std + IsolationForest OOD
     meta = STATE["meta"]
     ood_score = float(STATE["iforest"].decision_function(row_df[NUM_FEATURES])[0])
-    all_six_probs = {
-        mname: round(float(mpipe.predict_proba(row_df[ALL_FEATURES])[:, 1][0]), 4)
-        for mname, mpipe in STATE["models"].items()
-    }
-    p_std = float(np.std(list(all_six_probs.values())))
+    all_six_raw = {m: float(mp.predict_proba(row_df[ALL_FEATURES])[:, 1][0]) for m, mp in STATE["models"].items()}
+    all_six_cal = {m: round(_apply_platt(STATE["calibrators"][m], p), 4) for m, p in all_six_raw.items()}
+    p_std_cal = float(np.std(list(all_six_cal.values())))
     dist_thr = abs(prob - req.threshold)
 
     sig_ood = int(ood_score < float(meta["ood_caution_thr"]))
     sig_ext = bool(ood_score < float(meta["ood_extreme_thr"]))
-    sig_disagree = int(p_std > float(meta["sigma_thr"]))
+    sig_disagree = int(p_std_cal > float(meta["sigma_thr"]))
     sig_margin = int(dist_thr < float(meta["delta_thr"]))
     n_sig = sig_ood + sig_disagree + sig_margin
     badge = "Unreliable" if (n_sig >= 2 or sig_ext) else ("Caution" if n_sig == 1 else "Reliable")
@@ -325,20 +356,17 @@ def predict(req: PredictRequest) -> Dict[str, Any]:
     return {
         "trip_prob": round(prob, 4),
         "trip_flag": flag,
-        "actual_trip": int(row_df["trip"].iloc[0]),
+        "is_hypothetical": req.is_hypothetical,
+        "actual_trip": actual_trip,
         "threshold": req.threshold,
         "model_name": req.model_name,
-        "test_metrics_at_thr": {
-            "precision": round(float(precision_score(y_t, pred_bin, zero_division=0)), 4),
-            "recall": round(float(recall_score(y_t, pred_bin, zero_division=0)), 4),
-            "f1": round(float(f1_score(y_t, pred_bin, zero_division=0)), 4),
-            "confusion_matrix": cm,
+        "val_metrics_at_thr": {
+            "precision": round(float(precision_score(y_val, pred_bin_val, zero_division=0)), 4),
+            "recall": round(float(recall_score(y_val, pred_bin_val, zero_division=0)), 4),
+            "f1": round(float(f1_score(y_val, pred_bin_val, zero_division=0)), 4),
+            "confusion_matrix": cm_val,
         },
-        "shap": {
-            "method": shap_method,
-            "base_value": round(base_val, 4),
-            "top_contributions": shap_top,
-        },
+        "shap": shap_res,
         "reliability": {
             "badge": badge,
             "n_signals": n_sig,
@@ -346,12 +374,12 @@ def predict(req: PredictRequest) -> Dict[str, Any]:
             "ood_caution_thr": round(float(meta["ood_caution_thr"]), 4),
             "sig_ood": bool(sig_ood),
             "sig_extreme_ood": sig_ext,
-            "model_std": round(p_std, 4),
+            "model_std": round(p_std_cal, 4),
             "sigma_thr": round(float(meta["sigma_thr"]), 4),
             "sig_disagree": bool(sig_disagree),
             "dist_to_thr": round(dist_thr, 4),
             "delta_thr": float(meta["delta_thr"]),
             "sig_margin": bool(sig_margin),
-            "all_six_probs": all_six_probs,
+            "all_six_calibrated_probs": all_six_cal,
         },
     }
